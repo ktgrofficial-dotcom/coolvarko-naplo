@@ -188,7 +188,7 @@ select.inp{appearance:none;-webkit-appearance:none;padding-right:38px;background
 
 /* Crew picker */
 .crew{display:grid;gap:8px}
-@media(min-width:620px){.crew{grid-template-columns:1fr 1fr}}
+.crew{grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr))}
 .cw{display:flex;align-items:center;gap:12px;padding:10px 10px 10px 12px;border-radius:15px;background:var(--s2);border:1.5px solid transparent;transition:.15s;cursor:pointer;user-select:none;-webkit-user-select:none;min-height:64px}
 .cw.on{background:var(--acc-soft);border-color:var(--acc-line)}
 .cw .nm{flex:1;min-width:0}
@@ -204,7 +204,7 @@ select.inp{appearance:none;-webkit-appearance:none;padding-right:38px;background
 
 /* Project picker */
 .pp{display:grid;gap:8px}
-@media(min-width:620px){.pp{grid-template-columns:1fr 1fr}}
+.pp{grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr))}.pp>*,.crew>*{min-width:0}
 .pc{display:flex;align-items:center;gap:12px;padding:13px 14px;border-radius:15px;background:var(--s2);border:1.5px solid transparent;text-align:left;width:100%;transition:.15s}
 .pc.on{background:var(--acc-soft);border-color:var(--acc-line)}
 .pc .ic{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:var(--s3);color:var(--tx2);flex-shrink:0}
@@ -317,7 +317,7 @@ tr.click{cursor:pointer}tr.click:hover td{background:var(--s2)}
 <script>
 "use strict";
 // ═══════════════ ALAPOK ═══════════════
-const VERZIO = "3.1.1";
+const VERZIO = "3.1.2";
 const S = {
   ready:false, user:null, view:"rogzit", online:navigator.onLine,
   naplo:[], projektek:[], munkasok:[], modositasok:[], adminPin:"1234", kulcsok:{}, kulcsEv:null,
