@@ -1,7 +1,8 @@
 // Coolvarko Napló — napi emlékeztető kiküldése (GitHub Actions futtatja óránként délután).
-// Munkanapon, a beállított időpont után egyszer: értesítést küld annak, aki aznap még
-// nem szerepel a naplóban (szabadság/beteg/hiányzás és ünnepnap kivételével).
-// Kézi indítás: MOD=proba → minden feliratkozott eszközre próbaüzenet; MOD=most → időponttól függetlenül most.
+// Munkanapon a beállított időponttól óránként (legfeljebb 3×) értesítést küld annak, aki aznap még
+// nem szerepel a naplóban (szabadság/beteg/jelzett távollét és ünnepnap kivételével). Az utolsó üzenet
+// a távollét okát kéri, és ekkor megy az admin-összesítő.
+// Kézi indítás: MOD=proba → minden feliratkozott eszközre próbaüzenet; MOD=most → az utolsó (távollétet kérő) üzenet azonnal, a napi számláló léptetése nélkül.
 import { initializeApp, cert } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
@@ -41,50 +42,66 @@ async function kuld(token, data) {
   }
 }
 
+const JEL_NEV = { szabadsag: "szabadság", beteg: "beteg", hianyzes: "nem dolgozott" };
+
 async function main() {
   const beallRef = db.collection("beallitasok").doc("push");
-  const c = { be: true, ora: 17, szombat: false, adminOsszesito: true, ...((await beallRef.get()).data() || {}) };
+  const c = { be: true, ora: 17, ismetles: 3, szombat: false, adminOsszesito: true, ...((await beallRef.get()).data() || {}) };
+  const ISM = Math.min(3, Math.max(1, Number(c.ismetles) || 3));
   const tokenek = (await db.collection("pushTokenek").get()).docs.map(d => ({ id: d.id, ...d.data() }));
-  console.log(`Budapest: ${MA} ${ORA}:xx (${HETNAP}), mód: ${MOD}, feliratkozott eszköz: ${tokenek.length}`);
+  const kor = c.kuldesNap === MA ? Number(c.kuldesKor || 0) : 0; // ma eddig hány emlékeztető ment ki
+  console.log(`Budapest: ${MA} ${ORA}:xx (${HETNAP}), mód: ${MOD}, eszköz: ${tokenek.length}, mai kör eddig: ${kor}/${ISM}`);
 
   if (MOD === "proba") {
     let n = 0; for (const t of tokenek) if (await kuld(t.id, { title: "Coolvarko Napló – próba", body: `${szia(t.nev)} Ez egy próba értesítés, minden működik.`, tag: "proba", url: URL_APP }) === "ok") n++;
     console.log(`Próba elküldve: ${n}/${tokenek.length}`); return;
   }
-  if (MOD !== "most") {
+  let k; // most kiküldendő kör (1..ISM)
+  if (MOD === "most") k = ISM; // kézi teszt: az utolsó (távollétet kérő) üzenet, a napot nem lépteti
+  else {
     if (!c.be) return console.log("Az emlékeztető ki van kapcsolva.");
-    if (c.utolso === MA) return console.log("Ma már kiküldtük.");
-    if (ORA < c.ora || ORA >= 22) return console.log(`Még nincs itt az idő (${c.ora}:00).`);
+    if (kor >= ISM) return console.log("Ma már minden emlékeztető kiment.");
+    if (ORA < c.ora + kor || ORA >= 23) return console.log(`Még nincs itt a ${kor + 1}. emlékeztető ideje (${c.ora + kor}:00).`);
+    if (kor > 0 && c.kuldesIdo && most - new Date(c.kuldesIdo) < 45 * 60000) return console.log("Az előző emlékeztető óta még nem telt el 45 perc.");
     if (HETNAP === "Sun" || (HETNAP === "Sat" && !c.szombat)) return console.log("Hétvége.");
     if (unnepek(+MA.slice(0, 4))[MA]) return console.log("Ünnepnap.");
+    k = kor + 1;
   }
+  const utolso = k === ISM;
 
   const munkasok = (await db.collection("munkasok").get()).docs.map(d => ({ id: d.id, ...d.data() })).filter(m => m.aktiv !== false);
   const naplo = (await db.collection("naplo").where("datum", "==", MA).get()).docs.map(d => d.data());
   const rogzitett = new Set(naplo.flatMap(n => (n.brigad || []).map(w => (w.nev || "").trim())));
-  const tavol = new Set();
+  const tavol = new Map();
   await Promise.all(munkasok.map(async m => {
     const j = await db.doc(`munkasok/${m.id}/jelenletek/${MA}`).get();
-    if (j.exists && j.data().statusz) tavol.add(m.id);
+    if (j.exists && j.data().statusz) tavol.set(m.id, j.data());
   }));
-  const hianyzik = munkasok.filter(m => !rogzitett.has((m.nev || "").trim()) && !tavol.has(m.id));
-  console.log(`Aktív: ${munkasok.length}, rögzítve: ${rogzitett.size} név, távol: ${tavol.size}, hiányzik: ${hianyzik.length}`);
+  const hianyzik = munkasok.filter(m => m.emlekezteto !== false && !rogzitett.has((m.nev || "").trim()) && !tavol.has(m.id)); // beugrósok kimaradnak
+  console.log(`Aktív: ${munkasok.length}, rögzítve: ${rogzitett.size} név, távol: ${tavol.size}, hiányzik: ${hianyzik.length}, kör: ${k}/${ISM}`);
 
   let ok = 0, kihagy = 0;
   const hianyIds = new Set(hianyzik.map(m => m.id));
   for (const t of tokenek.filter(t => t.szerep === "worker")) {
     if (!hianyIds.has(t.mvId)) { kihagy++; continue; }
-    const m = munkasok.find(x => x.id === t.mvId);
-    if (await kuld(t.id, { title: "Ma még nem rögzítettél", body: `${szia(m?.nev || t.nev)} Írd be a mai napot a Coolvarko Naplóba: hol dolgoztál és hány órát.`, tag: "emlekezteto-" + MA, url: URL_APP }) === "ok") ok++;
+    const m = munkasok.find(x => x.id === t.mvId), sz = szia(m?.nev || t.nev);
+    const data = utolso
+      ? { title: "Még nincs beírva a mai nap", body: `${sz} Ha dolgoztál, rögzítsd a Coolvarko Naplóban. Ha ma nem dolgoztál, koppints ide, és írd be a távollét okát.`, tag: "emlekezteto-" + MA, url: URL_APP + "?tavol=1" }
+      : k === 1
+        ? { title: "Ma még nem rögzítettél", body: `${sz} Írd be a mai napot a Coolvarko Naplóba: hol dolgoztál és hány órát.`, tag: "emlekezteto-" + MA, url: URL_APP }
+        : { title: "Még mindig hiányzik a mai nap", body: `${sz} Ne felejtsd el beírni a mai munkát a Coolvarko Naplóba.`, tag: "emlekezteto-" + MA, url: URL_APP };
+    if (await kuld(t.id, data) === "ok") ok++;
   }
-  if (c.adminOsszesito) {
+  if (c.adminOsszesito && utolso) {
     const nevek = hianyzik.map(m => m.nev).sort((a, b) => a.localeCompare(b, "hu"));
-    const body = nevek.length ? `Még nincs rögzítve (${nevek.length}): ${nevek.join(", ")}`.slice(0, 230) : "Ma mindenki rögzítve van.";
-    for (const t of tokenek.filter(t => t.szerep === "admin")) if (await kuld(t.id, { title: "Mai napló – összesítő", body, tag: "osszesito-" + MA, url: URL_APP }) === "ok") ok++;
+    const tav = munkasok.filter(m => tavol.has(m.id)).map(m => { const j = tavol.get(m.id); return `${m.nev} (${j.ok || JEL_NEV[j.statusz] || j.statusz})`; });
+    let body = nevek.length ? `Nincs rögzítve (${nevek.length}): ${nevek.join(", ")}` : "Ma mindenki rögzítve van.";
+    if (tav.length) body += ` · Távol: ${tav.join(", ")}`;
+    for (const t of tokenek.filter(t => t.szerep === "admin")) if (await kuld(t.id, { title: "Mai napló – összesítő", body: body.slice(0, 300), tag: "osszesito-" + MA, url: URL_APP }) === "ok") ok++;
   }
-  const eredmeny = `${ok} értesítés ment ki, ${kihagy} eszközre nem kellett (már rögzítve vagy távol)`;
+  const eredmeny = `${ok} értesítés ment ki, ${kihagy} eszközre nem kellett (rögzített, távol van, vagy nem kér emlékeztetőt)`;
   console.log(eredmeny);
-  if (MOD === "most") return; // kézi kiküldés nem zárja le a napot
-  await beallRef.set({ utolso: MA, utolsoEredmeny: eredmeny, utolsoFutas: most.toISOString() }, { merge: true });
+  if (MOD === "most") return; // kézi kiküldés nem lépteti a napi számlálót
+  await beallRef.set({ kuldesNap: MA, kuldesKor: k, kuldesIdo: most.toISOString(), utolso: MA, utolsoEredmeny: eredmeny, utolsoFutas: most.toISOString() }, { merge: true });
 }
 main().catch(e => { console.error(e); process.exit(1); });
